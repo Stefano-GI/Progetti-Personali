@@ -1,0 +1,44 @@
+{
+  "expo": {
+    "name": "OutCircle",
+    "slug": "outcircle",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "icon": "./icon.png",
+    "scheme": "com.out.outcircle",
+    "userInterfaceStyle": "automatic",
+    "splash": {
+      "image": "./icon.png",
+      "resizeMode": "contain",
+      "backgroundColor": "#FF6B6B"
+    },
+    "assetBundlePatterns": [
+      "**/*"
+    ],
+    "ios": {
+      "supportsTablet": true,
+      "bundleIdentifier": "com.out.OutCircle",
+      "googleServicesFile": "./GoogleService-Info.plist"
+    },
+    "android": {
+      "package": "com.out.OutCircle",
+      "googleServicesFile": "./google-services.json",
+      "adaptiveIcon": {
+        "foregroundImage": "./icon.png",
+        "backgroundColor": "#FF6B6B"
+      },
+      "permissions": [
+        "ACCESS_FINE_LOCATION",
+        "ACCESS_COARSE_LOCATION",
+        "CAMERA"
+      ]
+    },
+    "plugins": [
+      "expo-notifications",
+      "expo-audio",
+      "expo-video",
+      "expo-sqlite",
+      "expo-web-browser"
+    ]
+  }
+}

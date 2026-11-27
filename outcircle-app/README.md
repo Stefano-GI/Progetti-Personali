@@ -1,11 +1,13 @@
-# Connect-App 3.0 (OutCircle)
+# OutCircle
 
-Un'app per telefono per conoscere persone e organizzare uscite: gruppi, eventi, chat, una sezione per vedere chi c'è nei dintorni e un generatore di itinerari che usa l'intelligenza artificiale.
+App per telefono per conoscere persone e organizzare uscite: gruppi, eventi, chat, una sezione per vedere chi c'è intorno e un generatore di itinerari che usa l'intelligenza artificiale.
 
-Io ho ideato l'app e l'ho sviluppata con l'aiuto dell'AI: schermate, navigazione, registrazione, profili, gruppi e funzioni che chiamano Firebase e Gemini.
+L'ho ideata e sviluppata io, con l'aiuto dell'AI per la parte di codice. È fatta con React Native (Expo) e TypeScript e usa Firebase per accesso, database e file. Gli itinerari usano Gemini tramite funzioni Firebase (cartella functions).
 
-Qui metto solo tre componenti di esempio (un bottone e due schede), per far vedere lo stile del codice. Il resto del progetto, le configurazioni e le chiavi non sono incluse.
+Non la sviluppo più, la lascio qui come esempio di lavoro.
 
-Tecnologie: React Native con Expo, TypeScript, Firebase.
+Per provarla serve un tuo progetto Firebase:
 
-Stato: versione 3.0 in sviluppo, non ancora pubblicata.
+1. Copia `.env.example` in `.env` e inserisci i valori del tuo progetto.
+2. `npm install`
+3. `npx expo start`

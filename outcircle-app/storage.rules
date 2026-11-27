@@ -1,0 +1,61 @@
+rules_version = '2';
+
+service firebase.storage {
+  match /b/{bucket}/o {
+
+    function isAuth() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return request.auth != null && request.auth.uid == userId;
+    }
+
+    function isImage() {
+      return request.resource.contentType.matches('image/.*');
+    }
+
+    function isUnderSizeMB(mb) {
+      return request.resource.size <= mb * 1024 * 1024;
+    }
+
+    // ── Avatar utente ─────────────────────────────────────────────────────────
+    // Percorsi nel codice:
+    //   avatars/{userId}.jpg            ← RegisterWizardScreen, EditProfileScreen
+    //   avatars/{userId}_{timestamp}.jpg ← profileService.uploadUserAvatar
+    // Entrambi ricadono in match /avatars/{filename}
+    match /avatars/{filename} {
+      allow read:  if isAuth();
+      allow write: if isAuth() && isImage() && isUnderSizeMB(5);
+    }
+
+    // ── Avatar di gruppo ──────────────────────────────────────────────────────
+    // groupService: groups/{groupId}_{timestamp}.jpg
+    match /groups/{filename} {
+      allow read:  if true;
+      allow write: if isAuth() && isImage() && isUnderSizeMB(5);
+    }
+
+    // ── Immagini eventi ───────────────────────────────────────────────────────
+    // PublishEventSheet: events/{timestamp}_{random}.jpg
+    match /events/{filename} {
+      allow read:  if isAuth();
+      allow write: if isAuth() && isImage() && isUnderSizeMB(10);
+    }
+
+    // ── Media nelle chat (foto, video, audio) ─────────────────────────────────
+    // ChatDetailScreen:
+    //   chats/{chatId}/{timestamp}.jpg
+    //   chats/{chatId}/{timestamp}.mp4
+    //   chats/{chatId}/audio_{timestamp}.m4a
+    match /chats/{chatId}/{filename} {
+      allow read:  if isAuth();
+      allow write: if isAuth() && isUnderSizeMB(50);
+    }
+
+    // ── Fallback ──────────────────────────────────────────────────────────────
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+  }
+}

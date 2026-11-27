@@ -1,0 +1,376 @@
+rules_version = '2';
+
+// ─────────────────────────────────────────────────────────────────────────────
+//  OutCircle — Firestore Security Rules v2
+//  Basate sull'analisi completa del codice sorgente src.zip
+//
+//  Collezioni:
+//    users/{userId}                    profili utente
+//    users/{userId}/savedItineraries   itinerari personali salvati
+//    userSettings/{userId}             impostazioni personali
+//    presence/{userId}                 stato online/offline
+//    chats/{chatId}                    chat 1-1 e di gruppo
+//    chats/{chatId}/messages           messaggi
+//    chats/{chatId}/typing             indicatori di digitazione
+//    groups/{groupId}                  gruppi
+//    groups/{groupId}/itineraries      itinerari di gruppo
+//    events/{eventId}                  eventi pubblici e di gruppo
+//    notifications/{notifId}           notifiche in-app
+//    friendRequests/{requestId}        richieste amicizia (ID: fromUserId_toUserId)
+//    blocks/{blockId}                  blocchi (ID: blockerId_blockedId)
+//    reports/{reportId}                segnalazioni
+//    missions/{missionId}              missioni disponibili
+//    userMissions/{userId}/progress    progresso missioni per utente
+//    userBadges/{userId}/badges        badge guadagnati
+//    appConfig/{docId}                 configurazione globale app
+// ─────────────────────────────────────────────────────────────────────────────
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ── Helper functions ───────────────────────────────────────────────────
+
+    function isAuth() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return request.auth != null && request.auth.uid == userId;
+    }
+
+    function isChatParticipant(chatId) {
+      return isAuth() &&
+        request.auth.uid in
+          get(/databases/$(database)/documents/chats/$(chatId)).data.participants;
+    }
+
+    function isGroupMember(groupId) {
+      return isAuth() &&
+        request.auth.uid in
+          get(/databases/$(database)/documents/groups/$(groupId)).data.memberIds;
+    }
+
+    function isGroupAdmin(groupId) {
+      return isAuth() &&
+        get(/databases/$(database)/documents/groups/$(groupId)).data.adminId
+          == request.auth.uid;
+    }
+
+    function isGroupAdminOrMod(groupId) {
+      let g = get(/databases/$(database)/documents/groups/$(groupId)).data;
+      return isAuth() && (
+        g.adminId == request.auth.uid ||
+        (g.moderatorIds != null && request.auth.uid in g.moderatorIds)
+      );
+    }
+
+    // ── USERS ─────────────────────────────────────────────────────────────
+    // Lettura pubblica (serve per ricerca utenti, chat, gruppi).
+    // Scrittura: il proprietario aggiorna il proprio profilo.
+    // ECCEZIONE: addConnection e removeFriend scrivono i campi
+    // connections/friendsCount/lastActive sull'altrui documento (amicizia reciproca).
+
+    match /users/{userId} {
+      allow read:   if isAuth();
+      allow create: if isOwner(userId);
+      // Il proprietario aggiorna il proprio profilo.
+      // OPPURE: un utente autenticato aggiorna SOLO i campi
+      // connections / friendsCount / lastActive sull'altrui documento.
+      // Serve per addConnection (accetta amicizia) e removeFriend (batch reciproco).
+      allow update: if isOwner(userId) ||
+        (isAuth() &&
+          request.resource.data.diff(resource.data)
+            .affectedKeys()
+            .hasOnly(['connections', 'friendsCount', 'lastActive', 'displayNameLower']));
+      allow delete: if false;
+
+      // Itinerari personali: solo il proprietario
+      match /savedItineraries/{itinId} {
+        allow read, write: if isOwner(userId);
+      }
+    }
+
+    // ── USER SETTINGS ─────────────────────────────────────────────────────
+    // settingsService legge/scrive solo per l'utente autenticato.
+
+    match /userSettings/{userId} {
+      allow read, write: if isOwner(userId);
+    }
+
+    // ── PRESENCE ──────────────────────────────────────────────────────────
+    // presenceService: tutti leggono (serve per "online" nelle chat),
+    // solo il proprietario aggiorna il proprio stato.
+
+    match /presence/{userId} {
+      allow read:  if isAuth();
+      allow write: if isOwner(userId);
+    }
+
+    // ── CHATS ─────────────────────────────────────────────────────────────
+    // chatService: accesso limitato ai partecipanti.
+    // visibleTo: usato per chat 1-1 appena create prima che il destinatario
+    // le legga per la prima volta.
+
+    match /chats/{chatId} {
+      allow read: if isAuth() && (
+        request.auth.uid in resource.data.participants ||
+        (resource.data.visibleTo != null &&
+          request.auth.uid in resource.data.visibleTo)
+      );
+
+      // Create:
+      //   1. il chiamante è tra i participants (chat 1-1, evento, gruppo)
+      //   2. chat di gruppo: il chiamante è membro del gruppo su Firestore
+      //   3. chat di evento: qualsiasi utente autenticato può crearla
+      //      (l'evento è già pubblico e joinedBy è verificato lato app)
+      allow create: if isAuth() && (
+        request.auth.uid in request.resource.data.participants ||
+        (request.resource.data.groupId != null &&
+          isGroupMember(request.resource.data.groupId)) ||
+        request.resource.data.eventId != null
+      );
+
+      // Update:
+      //   1. partecipante esistente (messaggi, unread, lastMessage, ecc.)
+      //   2. membro del gruppo Firestore (aggiunta nuovi membri)
+      //   3. chat di evento: qualsiasi utente autenticato
+      allow update: if isAuth() && (
+        request.auth.uid in resource.data.participants ||
+        (resource.data.groupId != null && isGroupMember(resource.data.groupId)) ||
+        resource.data.eventId != null
+      );
+
+      allow delete: if false;
+
+      // Messaggi
+      match /messages/{messageId} {
+        allow read:   if isChatParticipant(chatId);
+
+        // senderId deve corrispondere all'UID — nessuno può impersonare altri
+        allow create: if isChatParticipant(chatId) &&
+          request.resource.data.senderId == request.auth.uid;
+
+        // Aggiornamento: reazioni, stato letto, eliminazione per me/tutti
+        allow update: if isChatParticipant(chatId);
+
+        allow delete: if false;
+      }
+
+      // Typing indicator: chats/{chatId}/typing/{userId}
+      match /typing/{typingUserId} {
+        allow read:  if isChatParticipant(chatId);
+        // Solo il proprio indicatore di digitazione
+        allow write: if isOwner(typingUserId) && isChatParticipant(chatId);
+      }
+    }
+
+    // ── GROUPS ────────────────────────────────────────────────────────────
+    // groupService:
+    //   - tutti leggono (scoperta gruppi pubblica)
+    //   - il creatore deve dichiararsi adminId e deve essere in memberIds
+    //   - admin/mod modificano struttura (nome, avatar, moderatori, ecc.)
+    //   - qualsiasi autenticato può fare join (aggiunge se stesso a memberIds)
+    //   - qualsiasi membro può fare leave (rimuove se stesso da memberIds)
+    //   - solo admin elimina il gruppo
+
+    match /groups/{groupId} {
+      allow read: if isAuth();
+
+      allow create: if isAuth() &&
+        request.resource.data.adminId == request.auth.uid &&
+        request.auth.uid in request.resource.data.memberIds;
+
+      allow update: if isAuth() && (
+        isGroupAdminOrMod(groupId) ||
+        // Join: l'utente aggiunge solo se stesso
+        (!(request.auth.uid in resource.data.memberIds) &&
+          request.auth.uid in request.resource.data.memberIds) ||
+        // Leave: l'utente rimuove solo se stesso
+        (request.auth.uid in resource.data.memberIds &&
+          !(request.auth.uid in request.resource.data.memberIds))
+      );
+
+      allow delete: if isGroupAdmin(groupId);
+
+      // Itinerari di gruppo:
+      //   - leggono solo i membri (isGroupMember fa un get() sul doc gruppo)
+      //   - scrivono solo admin/mod
+      // NOTA: la query subscribeGroupItineraries usa orderBy('savedAt') senza
+      // where() composto — non richiede indice composito aggiuntivo.
+      match /itineraries/{itinId} {
+        allow read:  if isGroupMember(groupId);
+        allow write: if isGroupAdminOrMod(groupId);
+      }
+    }
+
+    // ── EVENTS ────────────────────────────────────────────────────────────
+    // eventService: campo createdBy (non creatorId).
+    //   - tutti leggono
+    //   - il creatore deve dichiarare createdBy == proprio UID
+    //   - il creatore modifica tutto; chiunque può aggiornare solo
+    //     joinedBy e attendeesCount (per join/leave evento)
+    //   - solo il creatore elimina
+
+    match /events/{eventId} {
+      allow read: if isAuth();
+
+      allow create: if isAuth() &&
+        request.resource.data.createdBy == request.auth.uid;
+
+      allow update: if isAuth() && (
+        resource.data.createdBy == request.auth.uid ||
+        // Join/leave: solo aggiornamento di joinedBy e attendeesCount
+        request.resource.data.diff(resource.data)
+          .affectedKeys().hasOnly(['joinedBy', 'attendeesCount'])
+      );
+
+      allow delete: if isAuth() &&
+        resource.data.createdBy == request.auth.uid;
+    }
+
+    // ── NOTIFICATIONS ─────────────────────────────────────────────────────
+    // notificationService / notificationExtensions:
+    //   - userId: destinatario della notifica
+    //   - fromUserId: mittente (opzionale)
+    //   - Chiunque autenticato crea notifiche per altri (richieste amicizia,
+    //     messaggi, inviti gruppo, ecc.) — il fromUserId deve corrispondere
+    //   - Solo il destinatario legge, aggiorna (segna letta) ed elimina
+
+    match /notifications/{notifId} {
+      allow read:   if isAuth() && resource.data.userId == request.auth.uid;
+
+      allow create: if isAuth() && (
+        // Notifiche con mittente: fromUserId deve essere il proprio UID
+        (request.resource.data.keys().hasAny(['fromUserId']) &&
+          request.resource.data.fromUserId == request.auth.uid) ||
+        // Notifiche di sistema senza fromUserId (missioni, level-up, badge):
+        // il campo è assente oppure esplicitamente null
+        (!request.resource.data.keys().hasAny(['fromUserId']) ||
+          request.resource.data.fromUserId == null)
+      ) && request.resource.data.userId != null;
+
+      allow update: if isAuth() && resource.data.userId == request.auth.uid;
+      allow delete: if isAuth() && resource.data.userId == request.auth.uid;
+    }
+
+    // ── FRIEND REQUESTS ───────────────────────────────────────────────────
+    // profileService: campi fromUserId e toUserId.
+    // ID documento: "{fromUserId}_{toUserId}"
+    // NOTA: resource == null quando il documento non esiste — necessario
+    // perché getFriendRequestStatus fa getDoc su ID prevedibile anche se
+    // la richiesta non è mai stata inviata.
+
+    match /friendRequests/{requestId} {
+      // Lettura: chi è coinvolto nella richiesta, oppure doc inesistente (null),
+      // oppure doc parziale senza fromUserId/toUserId (cleanup da removeFriend).
+      allow read: if isAuth() && (
+        resource == null ||
+        resource.data.fromUserId == request.auth.uid ||
+        resource.data.toUserId   == request.auth.uid ||
+        // doc parziale con solo {status} — permetti lettura a qualsiasi utente auth
+        // (il contenuto è non sensibile: solo lo stato della relazione)
+        !resource.data.keys().hasAny(['fromUserId', 'toUserId'])
+      );
+
+      // Create: richiesta genuina (fromUserId == me, doc completo)
+      // oppure doc parziale con solo {status} da cleanup removeFriend/blockUser
+      allow create: if isAuth() && (
+        request.resource.data.fromUserId == request.auth.uid ||
+        request.resource.data.keys().hasOnly(['status'])
+      );
+
+      // Update: chi è fromUserId o toUserId nel documento esistente
+      allow update: if isAuth() && (
+        resource.data.fromUserId == request.auth.uid ||
+        resource.data.toUserId   == request.auth.uid
+      );
+
+      allow delete: if isAuth() &&
+        resource.data.fromUserId == request.auth.uid;
+    }
+
+    // ── BLOCKS ────────────────────────────────────────────────────────────
+    // friendshipExtensions: campi blockerId e blockedId.
+    // ID documento: "{blockerId}_{blockedId}"
+    //   - sia chi blocca che chi è bloccato può leggere (per verificare
+    //     se si è bloccati prima di mostrare profili/chat)
+    //   - solo chi blocca crea ed elimina il blocco
+
+    match /blocks/{blockId} {
+      allow read: if isAuth() && (
+        resource.data.blockerId == request.auth.uid ||
+        resource.data.blockedId == request.auth.uid
+      );
+      allow create: if isAuth() &&
+        request.resource.data.blockerId == request.auth.uid;
+      allow delete: if isAuth() &&
+        resource.data.blockerId == request.auth.uid;
+      allow update: if false;
+    }
+
+    // ── REPORTS ───────────────────────────────────────────────────────────
+    // friendshipExtensions: campi reporterId e reportedId.
+    // Solo creazione dal client. Lettura/modifica solo Admin SDK.
+
+    match /reports/{reportId} {
+      allow create: if isAuth() &&
+        request.resource.data.reporterId == request.auth.uid;
+      allow read, update, delete: if false;
+    }
+
+    // ── MISSIONS ──────────────────────────────────────────────────────────
+    // missionService + missionTracker: tutti leggono le missioni disponibili.
+    // Scrittura solo via Admin SDK o seedMissions script (mai dal client).
+
+    match /missions/{missionId} {
+      allow read:  if isAuth();
+      allow write: if false;
+    }
+
+    // ── USER MISSIONS ─────────────────────────────────────────────────────
+    // missionService: aggiorna il progresso delle missioni dell'utente.
+    // Solo il proprietario legge e scrive.
+
+    match /userMissions/{userId} {
+      allow read, write: if isOwner(userId);
+
+      match /progress/{missionId} {
+        allow read, write: if isOwner(userId);
+      }
+    }
+
+    // ── USER BADGES ───────────────────────────────────────────────────────
+    // missionService: assegna badge quando una missione è completata.
+    // Il client scrive i badge tramite setDoc nell'utente autenticato → ok.
+    // Solo il proprietario legge i propri badge.
+
+    match /userBadges/{userId} {
+      allow read: if isOwner(userId);
+
+      // missionService scrive i badge lato client quando completa missioni
+      allow write: if isOwner(userId);
+
+      match /badges/{badgeId} {
+        allow read, write: if isOwner(userId);
+      }
+    }
+
+    // ── APP CONFIG ────────────────────────────────────────────────────────
+    // preferencesService: legge da appConfig/preferences per mostrare
+    // le opzioni di interessi, lifestyle, ecc. durante registrazione.
+    //
+    // SCRITTURA: seedPreferences() scrive da client → serve allow write.
+    // Per sicurezza lo limitiamo agli utenti autenticati con rate limiting
+    // implicito di Firestore (max 1 write/sec su stesso documento).
+    // In alternativa, eseguire seedPreferences() una sola volta dalla
+    // Firebase Console e poi cambiare in: allow write: if false;
+
+    match /appConfig/{docId} {
+      // Lettura pubblica: preferencesService legge appConfig/preferences
+      // all'avvio dell'app, prima che l'utente sia autenticato.
+      allow read:  if true;
+      allow write: if isAuth();   // ← da cambiare in `if false` dopo il primo seed
+    }
+
+  }
+}
