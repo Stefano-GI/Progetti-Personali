@@ -1,0 +1,35 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+# C/C++ / CMake
+build/
+cmake-build-*/
+*.o
+*.a
+*.so
+# Node / Flutter
+node_modules/
+.dart_tool/
+.flutter-plugins*
+# PX4 / Gazebo
+px4/
+logs/
+*.ulg
+*.bag
+# KiCad / FreeCAD
+*-backups/
+*.kicad_prl
+fp-info-cache
+*.FCBak
+# Editor / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+# Segreti e documenti privati: non devono mai finire nel repo
+.env
+*.key
+private/
+studio/
